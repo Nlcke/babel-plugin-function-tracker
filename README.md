@@ -1,128 +1,297 @@
 # babel-plugin-function-tracker
 
-Provides tracking without external wrapper overhead by calling user function at the end of block
-statement.
+Automatically tracks the execution and outcome of synchronous and `async` functions from a marker
+call until the block exits.
+
+When the tracked block finishes—via `return`, fallthrough, `break`/`continue`, `throw`, or a settled
+`Promise`—the plugin passes the result (or thrown error) and an `isError` flag through your cleanup
+callback. Ideal for automatic dependency tracking in React/state managers, performance profiling,
+transaction tracing, and transparent result/error interception.
+
+---
 
 ## Installation
 
-Install it as any other babel plugin to dev dependencies:
+Install the plugin as a development dependency:
 
-```
-npm i -D babel-plugin-function-tracker
+```bash
+npm install -D babel-plugin-function-tracker
 ```
 
-Then add it to your plugins in `babel.config.js` and configure it's options. The plugin works only
-when special function imported from special module and used as a statement in any function
-definition. So with options like `{ functionName: 'functionName', moduleName: 'moduleName' }` it
-will search for any import statement with `functionName` identifier and `moduleName` source:
+Add it to your Babel configuration (`babel.config.js` or `.babelrc.js`) with the required
+`functionName` and `moduleName` options:
 
 ```js
 module.exports = {
-  // other babel config
   plugins: [
-    ['babel-plugin-function-tracker', { functionName: 'functionName', moduleName: 'moduleName' }],
-    // other babel plugins
+    [
+      'babel-plugin-function-tracker',
+      {
+        functionName: 'track',
+        moduleName: './tracker',
+      },
+    ],
   ],
 };
 ```
 
+---
+
+## Quick Start
+
+### 1. Define a tracker function
+
+Your tracker function is called when tracking starts and must return a **synchronous cleanup
+callback** `(value, isError) => value`:
+
+```ts
+// ./tracker.ts
+export function track(label: string) {
+  const start = performance.now();
+
+  return <T>(value: T, isError: boolean): T => {
+    const duration = (performance.now() - start).toFixed(2);
+    console.log(`[${label}] ${isError ? 'failed' : 'completed'} in ${duration}ms`, value);
+
+    // Pass `value` through (or transform it intentionally)
+    return value;
+  };
+}
+```
+
+### 2. Place a marker call inside any function
+
+Import `track` from the configured `moduleName` and call it as a standalone statement:
+
+```ts
+import { track } from './tracker';
+
+function computeDiscount(price: number) {
+  track('computeDiscount');
+
+  if (price <= 0) {
+    throw new Error('Price must be positive');
+  }
+
+  return price * 0.9;
+}
+```
+
+### 3. What Babel generates
+
+The plugin transforms the block so every exit path passes through the cleanup callback:
+
+```js
+import { track } from './tracker';
+
+function computeDiscount(price) {
+  const _end = track('computeDiscount');
+  try {
+    if (price <= 0) {
+      throw new Error('Price must be positive');
+    }
+
+    return _end(price * 0.9, false);
+  } catch (_e) {
+    throw _end(_e, true);
+  }
+}
+```
+
+---
+
 ## Options
 
-The plugin accepts two required options (`functionName` and `moduleName`) to search for them in the
-following import statements:
+Both options are required strings:
+
+| Option         | Type     | Description                                                                  |
+| -------------- | -------- | ---------------------------------------------------------------------------- |
+| `functionName` | `string` | Local identifier name of the imported tracker function to look for.          |
+| `moduleName`   | `string` | Exact import source path/package name where `functionName` is imported from. |
+
+### Supported Import Styles
+
+The plugin recognizes any standard ES import binding matching `functionName` and `moduleName`:
 
 ```ts
-import { functionName } from 'moduleName';
-import * as functionName from 'moduleName';
-import functionName from 'moduleName';
-import { default as functionName } from 'moduleName';
-import { something as functionName } from 'moduleName';
+import { track } from './tracker';
+import { createTracker as track } from './tracker';
+import track from './tracker';
+import { default as track } from './tracker';
+import * as track from './tracker';
 ```
 
-Please, note: any other form of import is not available for special function which should be used
-only directly.
+> **Note:** Type-only imports (`import type { track } ...`), shadowed local variables/parameters
+> named `track`, and non-statement calls (such as `const x = track()` or `if (track())`) are
+> intentionally ignored.
 
-## How it works
+---
 
-Let's assume we provided plugin options as
-`{ functionName: 'functionName', moduleName: 'moduleName' }`.
+## Cleanup Callback Contract
 
-The plugin checks for special function import first using provided plugin options:
+Your tracker function may accept any arguments, and must return a synchronous cleanup function
+matching:
 
 ```ts
-import React from 'react';
-import { name1, functionName, name2, name3 } from 'moduleName'; // found
+type EndTracking = <T>(value: T, isError: boolean) => T;
 ```
 
-Then it searches for any special function call as a statement inside a block statement:
+### Rules for Cleanup Callbacks
 
-```ts
-function random() {
-  functionName(); // found!
-  if (Math.random() < 0.5) {
-    return 0;
-  } else {
-    return 1;
-  }
+1. **Return the outcome (`return value`):** The compiled code uses the return value of
+   `end(value, false)` as the function's return value (and `throw end(error, true)` when
+   rethrowing).
+   - For **transparent observation** (profiling, dependency tracking), return `value` unchanged.
+   - For **middleware-style interception**, you may intentionally transform `value`—for example,
+     wrapping a returned React element, deduplicating object references for memoization, freezing
+     objects in development, or normalizing thrown errors when `isError` is `true`.
+2. **Never throw inside the cleanup callback.** Throwing inside cleanup can bypass outer trackers or
+   replace the original exception.
+3. **One start = one cleanup.** Every reached `track()` call gets exactly one cleanup invocation
+   when its enclosing block exits. Multiple trackers in the same block close in reverse (LIFO)
+   order.
+
+| How the tracked block exits                        | Cleanup invocation      |
+| -------------------------------------------------- | ----------------------- |
+| `return result`                                    | `end(result, false)`    |
+| Fallthrough, bare `return`, `break`, or `continue` | `end(undefined, false)` |
+| `throw reason` escaping the block                  | `end(reason, true)`     |
+| `async` function resolving to `result`             | `end(result, false)`    |
+| `async` function rejecting with `reason`           | `end(reason, true)`     |
+
+The `isError` boolean reliably distinguishes returning an `Error` instance (`end(err, false)`) from
+throwing one (`end(err, true)`), even if the thrown value is `undefined`.
+
+---
+
+## Async Functions
+
+`async` functions use the exact same synchronous tracker and cleanup signature—no special async
+tracker is needed:
+
+```js
+import { track } from './tracker';
+
+async function loadUser(id) {
+  track('loadUser');
+  return fetchUser(id);
 }
-
-function log(text) {
-  const result = functionName(); // skipped: the call is not a statement
-  console.log(text);
-}
 ```
 
-And only then the code generation happens:
+Babel compiles this to wait for the returned promise before reporting the outcome:
 
-```ts
-function random() {
-  // get the result of special function
-  const _end = functionName();
-  // wrap every statement below special function in try/catch
+```js
+import { track } from './tracker';
+
+async function loadUser(id) {
+  const _end = track('loadUser');
   try {
-    if (Math.random() < 0.5) {
-      // wrap each return statement in the result
-      return _end(0);
-    } else {
-      // wrap each return statement in the result
-      return _end(1);
-    }
+    return _end(await fetchUser(id), false);
   } catch (_e) {
-    // wrap error in the result too
-    throw _end(_e);
+    throw _end(_e, true);
   }
 }
 ```
 
-Please take a look at `test/fixtures` directory for more examples.
+### Key Async Behaviors
 
-## Special function
+- **Fulfilled vs. rejected returns:** If the returned promise resolves, cleanup receives
+  `(resolvedValue, false)`. If it rejects, cleanup receives `(rejectionReason, true)` and the
+  rejection is rethrown.
+- **Preserves `return p` vs. `return await p` inside `try/catch`:** If you write
+  `try { return fetchUser(id); } catch { ... }`, a rejection still escapes the local `catch` (just
+  like standard JavaScript) and is reported as an error to the tracker.
+- **User `finally` runs first:** Any user-written `finally` block completes before the tracker
+  observes a returned promise.
+- **Supports Babel async lowering:** Works both with native `async`/`await` and when compiled down
+  to generators via `@babel/preset-env`.
+- **Concurrent invocations:** Each invocation gets its own isolated cleanup closure. If your tracker
+  collects dependencies across `await` points (for example via `AsyncLocalStorage`), your runtime is
+  responsible for isolating state per async execution context.
 
-The special function may accept any arguments, but it should always return "end"-function of the
-following type:
+---
 
-```ts
-<T>(arg: T) => T;
-```
+## React Usage (Automatic Dependency Tracking)
 
-That means any input of "end"-function should be returned unmodified for correct work.
+When building a reactive state manager for React, configure the plugin to inject a hook (such as
+`useTrack`) at the start of components:
 
-The simplest example of special function is
+1. **Collect reads per render attempt:** Start a fresh dependency set when `useTrack()` is called,
+   and stop collecting when the cleanup function runs.
+2. **Commit subscriptions in `useLayoutEffect` / `useSyncExternalStore`:** React may abort,
+   double-invoke (Strict Mode), or suspend a render (`use(promise)`). Only subscribe when React
+   actually commits the render.
+3. **Suspense & Error Boundaries work out of the box:** Because the plugin rethrows whatever the
+   component throws after running cleanup, React's `<Suspense>` and Error Boundaries receive the
+   original promise or error untouched.
 
-```ts
-export const f = () => (arg) => arg;
-```
+---
 
-It is useless without side effects so we may improve it a little to track call time in ms:
+## Control Flow & Limitations
 
-```ts
-export const track = (name: string) => {
-  const now = Date.now();
-  console.log('call start', name);
-  const end = (arg) => {
-    console.log('call end', name, Date.now() - now);
-    return arg;
-  };
-  return end;
-};
-```
+- **Loops & `finally` blocks:** If a `return` occurs inside a `for...of`, `for await...of`, `using`
+  block, or `try / finally`, the plugin ensures iterators close and `finally` blocks execute before
+  reporting the final outcome. If a `finally` block overrides a `return` (or throws), cleanup
+  receives the new overriding outcome.
+- **Nested functions:** `return` statements inside nested functions, arrow functions, or callbacks
+  do not prematurely close an outer function's tracker.
+- **Unsupported syntax:**
+  - Generator functions (`function*` and `async function*`) are not supported and will throw a
+    compile-time error.
+  - Module-level blocks cannot track across top-level `await` or `for await...of`.
+
+---
+
+## Upgrading from 2.x to 3.0.0
+
+1. **Update cleanup signature to `(value, isError)`:**
+   ```js
+   // Before (2.x)
+   function track() {
+     return (value) => {
+       finish(value);
+     };
+   }
+
+   // After (3.0.0)
+   function track() {
+     return (value, isError) => {
+       finish(value, isError);
+       return value; // Required!
+     };
+   }
+   ```
+2. **Ensure cleanup returns `value`:** In 3.0.0, `return expr` is rewritten to
+   `return _end(expr, false)`, so omitting `return value` inside cleanup will cause tracked
+   functions to return `undefined`.
+
+---
+
+## Development
+
+- **Run all tests (fixtures, runtime, async, and React DOM):**
+  ```bash
+  npm test
+  ```
+- **Run a single fixture test:**
+  ```bash
+  npx jest test/fixtures.spec.js -t async-return
+  ```
+- **Run linter, typecheck (`checkJs`), and build:**
+  ```bash
+  npm run lint && npm run typecheck && npm run build
+  ```
+- **Run compilation benchmark:**
+  ```bash
+  npm run benchmark
+  ```
+
+### Adding Fixture Tests
+
+Each folder under `test/fixtures/` represents a test case with:
+
+- `actual.js` — input source code
+- `expected.js` — expected transformed output (or `error.txt` for expected compile-time errors)
+- `options.js` (optional) — plugin configuration (`{ options: { functionName, moduleName } }`)
+- `runtime.js` (optional) — exports default async function verify({ run, events }) to assert runtime
+  execution behavior

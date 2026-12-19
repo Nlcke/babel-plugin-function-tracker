@@ -1,30 +1,28 @@
 // @ts-ignore
 import { useTracking } from 'tracker';
-
 const f = () => {
-  if (true) {
-    const _end3 = useTracking();
-    try {
-      _end3();
-    } catch (_e3) {
-      throw _end3(_e3);
-    }
-  }
-  console.log('here');
-  const _end2 = useTracking();
+  let _v,
+    _err = false,
+    _end3,
+    _end2;
   try {
-    console.log('there');
-    const _end = useTracking();
-    try {
-      if (Math.random() < 0.5) {
-        return _end2(_end(true));
-      }
-      _end();
-    } catch (_e) {
-      throw _end(_e);
+    if (true) {
+      const _end = useTracking();
+      _end(void 0, false);
     }
-    _end2();
-  } catch (_e2) {
-    throw _end2(_e2);
+    console.log('here');
+    _end2 = useTracking();
+    console.log('there');
+    _end3 = useTracking();
+    if (Math.random() < 0.5) {
+      return (_v = true);
+    }
+  } catch (_e) {
+    _err = true;
+    _v = _e;
+    throw _e;
+  } finally {
+    if (_end3) _end3(_v, _err);
+    if (_end2) _end2(_v, _err);
   }
 };

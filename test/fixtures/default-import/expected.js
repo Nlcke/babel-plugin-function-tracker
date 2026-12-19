@@ -1,12 +1,11 @@
 // @ts-ignore
 import useTracking from 'tracker';
-
 if (true) {
   const _end = useTracking();
   try {
     console.log(true);
-    _end();
+    _end(void 0, false);
   } catch (_e) {
-    throw _end(_e);
+    throw _end(_e, true);
   }
 }

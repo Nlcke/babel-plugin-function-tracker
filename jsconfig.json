@@ -1,15 +1,28 @@
 {
   "compilerOptions": {
-    "target": "ES2015",
-    "module": "ES2015",
-    "lib": ["ES2015"],
-    "moduleResolution": "node",
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023", "DOM"],
+    "jsx": "react-jsx",
+    "types": ["node"],
+
     "checkJs": true,
+    "allowJs": true,
+    "maxNodeModuleJsDepth": 0,
+    "noEmit": true,
+
     "strict": true,
+    "exactOptionalPropertyTypes": true,
     "noImplicitReturns": true,
-    "pretty": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "useUnknownInCatchVariables": true,
+
     "resolveJsonModule": true,
-    "exactOptionalPropertyTypes": true
+    "skipLibCheck": true,
+    "pretty": true
   },
-  "exclude": ["dist"]
+  "include": ["src/**/*", "test/*.spec.js", "*.js"],
+  "exclude": ["node_modules", "dist", "test/fixtures", "benchmark.js"]
 }
