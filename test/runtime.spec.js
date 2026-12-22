@@ -1,5 +1,5 @@
 import { expect, it } from '@jest/globals';
-import { transformSync } from '@babel/core';
+import { transformSync, types } from '@babel/core';
 import plugin from '../src';
 
 /** @typedef {(string | number | [string | number, unknown, boolean] | unknown)[]} Events */
@@ -40,7 +40,9 @@ function render(body, events, state = {}) {
 
   /** @param {string | number} [name] */
   const track = (name = 'start') => {
-    if (name === 'start-failure') throw state.error;
+    if (name === 'start-failure') {
+      throw state.error;
+    }
 
     if (name === 'legacy') {
       return (/** @type {unknown} */ value) => {
@@ -140,6 +142,7 @@ it('rethrows the original Suspense promise after cleanup', () => {
   /** @type {Events} */
   const events = [];
   const promise = Promise.resolve();
+
   /** @type {unknown} */
   let thrown;
 
@@ -207,8 +210,10 @@ it.each([undefined, null, false, 0, '', new Error('render')])(
     const events = [];
     expect(render('track(); return state.value;', events, { value })).toBe(value);
     expect(events).toStrictEqual(['start', ['start', value, false]]);
+
     /** @type {Events} */
     const failures = [];
+
     /** @type {unknown[]} */
     const caught = [];
 
@@ -277,30 +282,142 @@ it('keeps tracker arguments in their original lexical scope', () => {
   expect(events).toEqual(['name', ['name', 2, false]]);
 });
 
-it.each(['await read()', 'for await (const item of items) {}'])(
-  'rejects top-level suspension after a tracking call in %s',
-  (statement) => {
-    expect(() => compile(`${source}{track(); ${statement}}`)).toThrow(/top-level await/);
-  },
-);
-
 it('allows await before tracking or inside a separate async function', () => {
   expect(compile(`${source}{await read(); track(); async function f(){await read()}}`)).toContain(
     'finally',
   );
 });
 
-it.each([{}, { functionName: 'track' }, { functionName: 1, moduleName: 'tracker' }])(
-  'diagnoses invalid options %p',
-  (invalid) => {
-    expect(() =>
-      transformSync(source, {
-        ...config,
-        plugins: /** @type {import('@babel/core').PluginItem[]} */ ([[plugin, invalid]]),
-      }),
-    ).toThrow(/functionName.*moduleName/);
+it('diagnoses missing options', () => {
+  expect(() =>
+    transformSync(source, {
+      ...config,
+      plugins: /** @type {import('@babel/core').PluginItem[]} */ ([[plugin]]),
+    }),
+  ).toThrow(/"functionName" must be a string/);
+});
+
+it('diagnoses invalid option "functionName"', () => {
+  expect(() =>
+    transformSync(source, {
+      ...config,
+      plugins: /** @type {import('@babel/core').PluginItem[]} */ ([
+        [plugin, { functionName: {}, moduleName: 'moduleName' }],
+      ]),
+    }),
+  ).toThrow(/"functionName" must be a string/);
+});
+
+it('diagnoses invalid option "moduleName"', () => {
+  expect(() =>
+    transformSync(source, {
+      ...config,
+      plugins: /** @type {import('@babel/core').PluginItem[]} */ ([
+        [plugin, { functionName: 'tracker', moduleName: true }],
+      ]),
+    }),
+  ).toThrow(/"moduleName" must be a string/);
+});
+
+it('diagnoses invalid option "asyncContext"', () => {
+  expect(() =>
+    transformSync(source, {
+      ...config,
+      plugins: /** @type {import('@babel/core').PluginItem[]} */ ([
+        [plugin, { functionName: 'tracker', moduleName: 'moduleName', asyncContext: 'available' }],
+      ]),
+    }),
+  ).toThrow(/"asyncContext" must be a boolean or undefined/);
+});
+
+it('validates missing options even when called outside Babel', () => {
+  const api = { types };
+  // @ts-expect-error Both the type and runtime require options.
+  expect(() => plugin(api, undefined)).toThrow(/"functionName" must be a string/);
+  // @ts-expect-error A function name alone is insufficient.
+  expect(() => plugin(api, { functionName: 'track' })).toThrow(/"moduleName" must be a string/);
+});
+
+it.each(['available', 1, null])('rejects asyncContext = %p', (asyncContext) => {
+  // @ts-expect-error These inputs must also be rejected by the public Options type.
+  expect(() => plugin({ types }, { ...options, asyncContext })).toThrow(
+    /"asyncContext" must be a boolean or undefined/,
+  );
+});
+
+it.each([true, false, undefined])('accepts asyncContext = %p', (asyncContext) => {
+  expect(() => plugin({ types }, { ...options, asyncContext })).not.toThrow();
+});
+
+it.each([
+  'await p;',
+  'for await (const x of xs) {}',
+  'await using handle = acquire();',
+  'class C { [await p]() {} }',
+  'const obj = { [await p]() {} };',
+])('supports top-level suspension in a block containing %s', (statement) => {
+  for (const asyncContext of [true, false]) {
+    const output = transformSync(`${source}{track(); ${statement}}`, {
+      ...config,
+      plugins: [[plugin, { ...options, asyncContext }]],
+    });
+
+    expect(output?.code).toContain('catch');
+    expect(output?.code?.match(/, null\)/g) || []).toHaveLength(
+      asyncContext && !statement.startsWith('await using') ? 1 : 0,
+    );
+  }
+});
+
+it.each([
+  '(await p)',
+  '(await p) as object',
+  '<object>(await p)',
+  '(await p)!',
+  '(await p) satisfies object',
+  '((await p): Object)',
+])('keeps one suspension through %s', (expr) => {
+  for (const asyncContext of [true, false]) {
+    const output = transformSync(`${source}async function f(p){track();return ${expr}}`, {
+      configFile: false,
+      babelrc: false,
+      parserOpts: {
+        createParenthesizedExpressions: true,
+        plugins: [expr.includes(':') ? 'flow' : 'typescript'],
+      },
+      plugins: [[plugin, { ...options, asyncContext }]],
+    });
+
+    expect(output?.code?.match(/\bawait\b/g)).toHaveLength(1);
+    expect(output?.code?.match(/, null\)/g) || []).toHaveLength(asyncContext ? 1 : 0);
+  }
+});
+
+it.each(['(42)', '42 as number', '<number>42', '(0, 42) as const', '42 satisfies number'])(
+  'does not insert an await for a wrapped primitive in %s',
+  (expr) => {
+    for (const asyncContext of [false, true]) {
+      const output = transformSync(`${source}async function f(){track();return ${expr}}`, {
+        configFile: false,
+        babelrc: false,
+        parserOpts: { createParenthesizedExpressions: true, plugins: ['typescript'] },
+        plugins: [[plugin, { ...options, asyncContext }]],
+      });
+
+      expect(output?.code).toContain('return _end(');
+      expect(output?.code).not.toMatch(/\bawait\b|, null\)/);
+    }
   },
 );
+
+it('retains the original pending check literal metadata with custom quote settings', () => {
+  const output = transformSync(`${source}async function f(p){track();track();return p}`, {
+    ...config,
+    generatorOpts: { jsescOption: { quotes: 'single' } },
+  });
+
+  expect(output?.code).toContain('typeof _v === "object" || typeof _v === "function"');
+});
 
 it('only closes successful starts when a later tracker throws', () => {
   /** @type {Events} */
@@ -375,6 +492,7 @@ it('preserves a pending outer return when an inner return is canceled', () => {
 
 it('observes a promise as a normal return value without waiting for it', () => {
   const value = Promise.resolve(1);
+
   /** @type {Events} */
   const events = [];
   expect(render('track(); return state.value;', events, { value })).toBe(value);
@@ -406,7 +524,11 @@ it.each([0, 20])(
         Program(program) {
           const shared = program.scope.getBinding('shared');
           expect(shared).toBeDefined();
-          if (!shared) return;
+
+          if (!shared) {
+            return;
+          }
+
           expect(shared.references).toBe(count + 1);
           expect(shared.constantViolations).toHaveLength(2);
           const trackBinding = program.scope.getBinding('track');
@@ -419,7 +541,10 @@ it.each([0, 20])(
           program.scope.rename('shared', 'renamed');
           program.traverse({
             FunctionDeclaration(path) {
-              if (!path.node.id || path.node.id.name !== 'read') return;
+              if (!path.node.id || path.node.id.name !== 'read') {
+                return;
+              }
+
               const end = path.scope.getBinding('_end');
               expect(end).toBeDefined();
 

@@ -11,8 +11,10 @@ import plugin from '../src';
 
 /** @type {Root} */
 let root;
+
 /** @type {HTMLDivElement} */
 let container;
+
 /** @type {jest.Mock<(error: unknown) => void>} */
 let caught;
 
@@ -65,7 +67,9 @@ function setup() {
     {},
     {
       get(_target, key) {
-        if (active) active.add(key);
+        if (active) {
+          active.add(key);
+        }
 
         return key;
       },

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from '@jest/globals';
 import path from 'path';
 import fs from 'fs';
-import { transformFileSync, transformSync } from '@babel/core';
+import { transformFileSync, transformSync, types } from '@babel/core';
 import { format as prettierFormat } from '@prettier/sync';
 import plugin from '../src';
 
@@ -10,10 +10,11 @@ import plugin from '../src';
 /** @typedef {import('@babel/core').PluginObj} PluginObj */
 /** @typedef {{ kind: string, references: string[], writes: string[] }} BindingSnapshot */
 /** @typedef {{ type: string, bindings: Record<string, BindingSnapshot> }} ScopeSnapshot */
-/** @typedef {{ moduleName: string, functionName: string }} FixtureOptions */
-/** @typedef {(string | [string, unknown, boolean])[]} Events */
+/** @typedef {import('../src').Options} FixtureOptions */
+/** @typedef {(string | [string, unknown, boolean | null])[]} Events */
 
 const config = { configFile: false, babelrc: false };
+
 /** @param {string} source */
 const format = (source) => prettierFormat(source, { parser: 'babel' });
 
@@ -65,7 +66,7 @@ function execute(code, options) {
   const track = (name = 'task') => {
     events.push(name);
 
-    return (/** @type {unknown} */ value, /** @type {boolean} */ isError) => {
+    return (/** @type {unknown} */ value, /** @type {boolean | null} */ isError) => {
       events.push([name, value, isError]);
 
       return value;
@@ -74,7 +75,9 @@ function execute(code, options) {
 
   /** @param {string} name */
   const load = (name) => {
-    if (name !== options.moduleName) throw new Error(`Unexpected fixture import: ${name}`);
+    if (name !== options.moduleName) {
+      throw new Error(`Unexpected fixture import: ${name}`);
+    }
 
     return { [options.functionName]: track };
   };
@@ -112,36 +115,68 @@ describe('fixtures', () => {
         ? /** @type {{ options: FixtureOptions }} */ (require(optionsPath))
         : { options: defaultOptions };
 
-      /** @type {ScopeSnapshot[]} */
-      const scopes = [];
+      const transform = (settings = options) => {
+        /** @type {ScopeSnapshot[]} */
+        const scopes = [];
 
-      const transform = () => {
         const result = /** @type {import('@babel/core').BabelFileResult} */ (
           transformFileSync(file('actual.js'), {
             ...config,
+            ast: true,
             plugins: /** @type {import('@babel/core').PluginItem[]} */ ([
-              [plugin, options],
+              [plugin, settings],
               inspectScopes(scopes),
             ]),
           })
         );
 
-        return /** @type {string} */ (result.code);
+        return { ast: result.ast, code: /** @type {string} */ (result.code), scopes };
       };
 
       if (fs.existsSync(file('error.txt'))) {
         it('reports the expected error', () => {
-          expect(transform).toThrow(fs.readFileSync(file('error.txt'), 'utf8').trim());
+          const error = fs.readFileSync(file('error.txt'), 'utf8').trim();
+          expect(transform).toThrow(error);
+
+          if (options.asyncContext === undefined) {
+            expect(() => transform({ ...options, asyncContext: false })).toThrow(error);
+          }
         });
 
         return;
       }
 
-      /** @type {string} */
+      /** @type {ReturnType<typeof transform>} */
       let actual;
       beforeAll(() => {
         actual = transform();
       });
+
+      if (options.asyncContext === undefined) {
+        it('preserves the default AST, code and scopes with asyncContext disabled', () => {
+          expect(transform({ ...options, asyncContext: false })).toStrictEqual(actual);
+        });
+      }
+
+      if (options.asyncContext) {
+        it('gives each generated identifier its own AST node', () => {
+          const seen = new Set();
+
+          if (!actual.ast) {
+            throw new Error('Missing transformed AST');
+          }
+
+          types.traverseFast(actual.ast, (node) => {
+            if (!types.isIdentifier(node) || !node.name.startsWith('_')) {
+              return;
+            }
+
+            expect(seen.has(node)).toBe(false);
+            seen.add(node);
+          });
+          expect(seen.size).toBeGreaterThan(0);
+        });
+      }
 
       it('generates the expected code', () => {
         /** @type {ScopeSnapshot[]} */
@@ -154,8 +189,8 @@ describe('fixtures', () => {
           })
         );
 
-        expect(scopes).toEqual(expectedScopes);
-        expect(format(actual)).toBe(format(/** @type {string} */ (expected.code)));
+        expect(actual.scopes).toEqual(expectedScopes);
+        expect(format(actual.code)).toBe(format(/** @type {string} */ (expected.code)));
       });
 
       if (fs.existsSync(file('runtime.js'))) {
@@ -165,7 +200,7 @@ describe('fixtures', () => {
               require(file('runtime.js'))
             ).default;
 
-          await verify(execute(actual, options));
+          await verify(execute(actual.code, options));
         });
       }
     });

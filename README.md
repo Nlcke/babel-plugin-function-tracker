@@ -102,12 +102,11 @@ function computeDiscount(price) {
 
 ## Options
 
-Both options are required strings:
-
-| Option         | Type     | Description                                                                  |
-| -------------- | -------- | ---------------------------------------------------------------------------- |
-| `functionName` | `string` | Local identifier name of the imported tracker function to look for.          |
-| `moduleName`   | `string` | Exact import source path/package name where `functionName` is imported from. |
+| Option         | Type      | Default  | Description                                                       |
+| -------------- | --------- | -------- | ----------------------------------------------------------------- |
+| `functionName` | `string`  | Required | Local identifier of the imported tracker function.                |
+| `moduleName`   | `string`  | Required | Exact import source for the tracker.                              |
+| `asyncContext` | `boolean` | `false`  | Notify the active tracker when async execution suspends.          |
 
 ### Supported Import Styles
 
@@ -129,8 +128,8 @@ import * as track from './tracker';
 
 ## Cleanup Callback Contract
 
-Your tracker function may accept any arguments, and must return a synchronous cleanup function
-matching:
+Your tracker function may accept any arguments. By default it must return a synchronous cleanup
+function with this signature.
 
 ```ts
 type EndTracking = <T>(value: T, isError: boolean) => T;
@@ -166,8 +165,7 @@ throwing one (`end(err, true)`), even if the thrown value is `undefined`.
 
 ## Async Functions
 
-`async` functions use the exact same synchronous tracker and cleanup signature—no special async
-tracker is needed:
+By default, `async` functions use the same synchronous tracker and cleanup signature.
 
 ```js
 import { track } from './tracker';
@@ -192,6 +190,55 @@ async function loadUser(id) {
   }
 }
 ```
+
+### Preserving async context
+
+Set `asyncContext: true` when your tracker needs to manage context across suspension points,
+for example on React Native without `AsyncLocalStorage`. The callback then accepts a third flag value.
+
+```ts
+type EndTracking = <T>(value: T, isError: boolean | null) => T;
+```
+
+Handle `isError === null` separately. It signals a suspension and may occur multiple times before
+the single final call with `false` or `true`. Keep the tracker open. Your runtime is responsible for
+capturing and restoring context, including when several calls overlap.
+
+| Source inside a tracked async function | Generated expression with `asyncContext: true` |
+| --- | --- |
+| `await p` | `await _end(p, null)` |
+| `for await (const x of xs)` | `for await (const x of _end(xs, null))` |
+| Inline `return p` or `return await p` | `return _end(await _end(p, null), false)` |
+
+The callback must return the value to await or the iterable to consume. A runtime that wraps
+an iterable should preserve its iterator cleanup behavior. The plugin wraps the iterable once
+per loop. The most recently started tracker receives each suspension. Earlier trackers still
+receive their final calls in reverse order.
+
+### Top-level await in ES modules
+
+Place a marker before a top-level `await` or `for await...of` to track the rest of the module.
+Module-level blocks can also have their own markers.
+
+```js
+import { track } from './tracker';
+
+track('settings');
+export const settings = await loadSettings();
+export let theme = settings.theme;
+export function changeTheme(value) {
+  theme = value;
+}
+```
+
+The plugin keeps imports and exports at module scope and guards initializer evaluation in
+source order. Named exports remain live. A successful module calls `end(undefined, false)`.
+An uncaught error or rejection calls `end(error, true)` and propagates to the importer.
+Set `asyncContext: true` to also receive suspension notifications.
+
+Direct module markers with no subsequent top-level suspension are left alone. Use an ESM
+runtime or bundler that supports top-level await. For resource disposal inside the tracked
+interval, put the marker and `await using` declaration together in a block.
 
 ### Key Async Behaviors
 
@@ -238,7 +285,6 @@ When building a reactive state manager for React, configure the plugin to inject
 - **Unsupported syntax:**
   - Generator functions (`function*` and `async function*`) are not supported and will throw a
     compile-time error.
-  - Module-level blocks cannot track across top-level `await` or `for await...of`.
 
 ---
 

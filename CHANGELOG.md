@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to
 [Semantic Versioning](https://semver.org).
 
+## 4.0.0 - 2026-12-22
+
+### Breaking Changes
+
+- **Module-level tracking:** The plugin now instruments standalone tracker calls at module scope
+  when a top-level `await` or `for await...of` follows. Version 3 left these calls untouched.
+  If you use such a call, make sure it returns a synchronous cleanup function. Calls with no
+  subsequent top-level suspension remain unchanged.
+
+### Added
+
+- **Top-level await in ES modules:** Tracked blocks can now span top-level `await` and
+  `for await...of`. Module tracking preserves live exports and initialization order. Cleanup
+  receives `end(undefined, false)` on success or `end(error, true)` on an uncaught error or rejection.
+- **Optional async context tracking:** Set `asyncContext: true` to notify the most recently
+  started active tracker before an await or once per `for await...of` loop. When `isError` is
+  `null`, return the value or iterable and keep the tracker open until the final boolean flag.
+  With the default setting (`false`), callbacks still receive only boolean flags.
+
+### Fixed
+
+- **Async return timing:** Avoids redundant awaits in logical, conditional, and sequence
+  expressions, including returns wrapped in parentheses or TypeScript and Flow type casts.
+- **Promise rejection handling:** Preserves the distinction between `return promise` and
+  `return await promise` inside `try...catch` and runs `finally` blocks and resource disposal
+  before settling unawaited returns.
+
 ## 3.0.0 - 2026-12-19
 
 ### Migration Guide (from 2.x)

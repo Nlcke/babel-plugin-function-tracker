@@ -1,6 +1,6 @@
 {
   "name": "babel-plugin-function-tracker",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "description": "Babel plugin to track synchronous and async function execution from a marker call through block completion.",
   "author": "N1cke",
   "license": "MIT",
@@ -85,7 +85,8 @@
   },
   "overrides": {
     "glob": "^14.0.6",
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.8",
+    "parse5": "^8.1.1"
   },
   "allowScripts": {
     "@parcel/watcher": false,

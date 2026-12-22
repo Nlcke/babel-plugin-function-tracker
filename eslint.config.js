@@ -14,6 +14,7 @@ module.exports = [
     ignores: ['dist/**', 'node_modules/**', 'test/fixtures/**'],
   },
   js.configs.recommended,
+  prettier,
   {
     files: ['**/*.js', '**/*.mjs'],
     linterOptions: {
@@ -31,7 +32,7 @@ module.exports = [
       jsdoc,
     },
     rules: {
-      'curly': ['error', 'multi-line'],
+      'curly': ['error', 'all'],
       'consistent-return': 'error',
       'default-case-last': 'error',
       'eqeqeq': ['error', 'always', { null: 'ignore' }],
@@ -100,5 +101,4 @@ module.exports = [
       sourceType: 'commonjs',
     },
   },
-  prettier,
 ];
