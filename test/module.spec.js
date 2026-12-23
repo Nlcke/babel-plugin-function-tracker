@@ -13,6 +13,7 @@ const moduleName = url(`
     events.push(label);
     return (value, flag) => {
       events.push([label, flag, flag ? value.message : typeof value]);
+      if (flag && label.startsWith('wrap-')) return new Error(label + '(' + value.message + ')');
       return value;
     };
   }
@@ -110,10 +111,74 @@ it('preserves mutable bindings captured by defaults and inferred function names'
     export let { n, read = () => n } = await { n: 1 };
     n++;
     export const value = read(), fn = () => value;
-    export const name = fn.name;
+    export const name = fn.name, readerName = read.name;
   `);
 
-  expect(result.exports).toStrictEqual({ n: 2, value: 2, name: 'fn' });
+  expect(result.exports).toStrictEqual({ n: 2, value: 2, name: 'fn', readerName: 'read' });
+});
+
+it.each(['{a = a}', '{a = b, b = 1}'])('preserves the temporal dead zone in let %s', (pattern) => {
+  const result = evaluate(`track('m'); export let ${pattern} = await {};`);
+  expect(result.error).toMatch(/before initialization/);
+  expect(result.events).toStrictEqual(['m', ['m', null, 'object'], ['m', true, result.error]]);
+});
+
+it('initializes each exported binding before reading the next property', () => {
+  const result = evaluate(`
+    track('m');
+    export const { a, b, 'other': c = b, 0: d } = await {
+      a: 1,
+      get b() { return a; },
+      0: 2,
+    };
+  `);
+
+  expect(result.exports).toStrictEqual({ a: 1, b: 1, c: 1, d: 2 });
+  expect(result.events.at(-1)).toStrictEqual(['m', false, 'undefined']);
+});
+
+it.each(['throw new Error("boom")', 'await Promise.reject(new Error("boom"))'])(
+  'rethrows the composed module error for %s',
+  (failure) => {
+    const result = evaluate(`track('wrap-a'); track('wrap-b'); await 0; ${failure}`, false);
+    expect(result).toStrictEqual({
+      error: 'wrap-a(wrap-b(boom))',
+      events: ['wrap-a', 'wrap-b', ['wrap-b', true, 'boom'], ['wrap-a', true, 'wrap-b(boom)']],
+    });
+  },
+);
+
+// The syntax fixture also runs on Node versions without native resource management.
+const resourceTest = typeof SuppressedError === 'function' ? it : it.skip;
+
+resourceTest.each([false, true])('tracks nested await using with asyncContext = %p', (enabled) => {
+  const result = evaluate(
+    `
+    track('outer');
+    {
+      await using x = { async [Symbol.asyncDispose]() { await 0; events.push('disposed'); } };
+    }
+    track('later');
+  `,
+    enabled,
+  );
+
+  expect(result.events).toStrictEqual([
+    'outer',
+    'disposed',
+    'later',
+    ['later', false, 'undefined'],
+    ['outer', false, 'undefined'],
+  ]);
+});
+
+resourceTest('reports a nested disposal failure to the direct module marker', () => {
+  const result = evaluate(`
+    track('outer');
+    { await using x = { [Symbol.asyncDispose]() { throw new Error('dispose'); } }; }
+  `);
+
+  expect(result).toStrictEqual({ error: 'dispose', events: ['outer', ['outer', true, 'dispose']] });
 });
 
 it('keeps lexical exports uninitialized until evaluation reaches them', () => {

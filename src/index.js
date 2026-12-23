@@ -46,6 +46,7 @@ export default function plugin({ types: t }, options) {
    *   singleImmediate: boolean,
    *   value: Identifier,
    *   pendingFlag: Identifier | null,
+   *   returning: Identifier | null,
    *   exit: Identifier | null,
    *   last: Statement,
    * }} ExitContext
@@ -109,6 +110,7 @@ export default function plugin({ types: t }, options) {
   const generatedTries = new WeakSet();
   const handledAwaits = new WeakSet();
   const generatedReturnAssignments = new WeakSet();
+  const settledResults = new WeakSet();
 
   /** @type {WeakMap<Expression, ReturnKind>} */
   const branchKinds = new WeakMap();
@@ -280,7 +282,7 @@ export default function plugin({ types: t }, options) {
 
     const expr = returnedValue(arg);
 
-    if (t.isAwaitExpression(expr)) {
+    if (t.isAwaitExpression(expr) || settledResults.has(expr)) {
       return 'settled';
     }
 
@@ -466,6 +468,12 @@ export default function plugin({ types: t }, options) {
           activeCount += 1;
         }
       },
+    };
+
+    visitor.VariableDeclaration = (path) => {
+      if (activeCount && path.node.kind === 'await using' && path.parentPath !== block) {
+        suspended = true;
+      }
     };
 
     visitor.AwaitExpression = {
@@ -668,7 +676,12 @@ export default function plugin({ types: t }, options) {
           generatedReturnAssignments.add(save);
         }
 
-        result.argument = save;
+        result.argument = ctx.returning
+          ? t.sequenceExpression([
+              t.assignmentExpression('=', clone(ctx.returning), t.booleanLiteral(true)),
+              save,
+            ])
+          : save;
       } else if (result === last) {
         path.replaceWith(expressionStatement(save));
       } else {
@@ -713,7 +726,8 @@ export default function plugin({ types: t }, options) {
 
     for (let i = ends.length - 1; i >= 0; i -= 1) {
       const id = ends[i];
-      const call = expressionStatement(t.callExpression(clone(id), [clone(value), clone(failed)]));
+      const result = t.callExpression(clone(id), [clone(value), clone(failed)]);
+      const call = expressionStatement(t.assignmentExpression('=', clone(value), result));
 
       if (immediate && i === 0) {
         cleanup.push(call);
@@ -820,7 +834,21 @@ export default function plugin({ types: t }, options) {
     const last = node.body[node.body.length - 1];
     const exit = mode === 'functionExit' ? createExitLabel(analysis, last, uid) : null;
 
-    return { mode, analysis, uid, end, prefix, singleImmediate, value, pendingFlag, last, exit };
+    const returning = mode === 'deferred' && analysis.returns.length ? uid('returning') : null;
+
+    return {
+      mode,
+      analysis,
+      uid,
+      end,
+      prefix,
+      singleImmediate,
+      value,
+      pendingFlag,
+      returning,
+      last,
+      exit,
+    };
   }
 
   /**
@@ -922,6 +950,23 @@ export default function plugin({ types: t }, options) {
     const failed = uid('err');
     locals.push(declare(failed, t.booleanLiteral(false)));
     const cleanup = buildCleanup(starts, ends, value, failed, immediate, locals);
+    cleanup.push(t.ifStatement(clone(failed), t.throwStatement(clone(value))));
+
+    if (ctx.returning) {
+      const mapped = clone(value);
+
+      const returning = immediate
+        ? clone(ctx.returning)
+        : t.logicalExpression('&&', clone(ctx.returning), clone(ctx.end));
+
+      if (analysis.async) {
+        settledResults.add(mapped);
+      }
+
+      cleanup.push(t.ifStatement(returning, t.returnStatement(mapped)));
+    } else if (ctx.mode === 'functionExit') {
+      cleanup.push(t.returnStatement(clone(value)));
+    }
 
     if (pending && ctx.mode === 'deferred') {
       const condition = buildPendingCondition(ctx, failed);
@@ -958,6 +1003,11 @@ export default function plugin({ types: t }, options) {
     }
 
     const state = ctx.pendingFlag ? [ctx.value, ctx.pendingFlag] : [ctx.value];
+
+    if (ctx.returning) {
+      state.push(ctx.returning);
+    }
+
     guardTries(analysis.tries, state, ctx.uid);
 
     const output = {
@@ -1016,7 +1066,8 @@ export default function plugin({ types: t }, options) {
 
     for (let i = active - 1; i >= 0; i -= 1) {
       const call = t.callExpression(clone(ends[i]), [clone(err), t.booleanLiteral(true)]);
-      failure.push(t.ifStatement(clone(ends[i]), expressionStatement(call)));
+      const mapped = t.assignmentExpression('=', clone(err), call);
+      failure.push(t.ifStatement(clone(ends[i]), expressionStatement(mapped)));
     }
 
     failure.push(t.throwStatement(clone(err)));
@@ -1068,6 +1119,58 @@ export default function plugin({ types: t }, options) {
 
     if (!t.isObjectPattern(item.id) && !t.isArrayPattern(item.id)) {
       output.push(t.variableDeclaration(kind, [item]));
+
+      return;
+    }
+
+    if (
+      (kind === 'let' || kind === 'const') &&
+      item.init &&
+      t.isObjectPattern(item.id) &&
+      item.id.properties.length &&
+      item.id.properties.every(
+        (p) =>
+          t.isObjectProperty(p) &&
+          !p.computed &&
+          (t.isIdentifier(p.value) ||
+            (t.isAssignmentPattern(p.value) && t.isIdentifier(p.value.left))),
+      )
+    ) {
+      for (const p of item.id.properties) {
+        if (!t.isObjectProperty(p)) {
+          continue;
+        }
+
+        const def = t.isAssignmentPattern(p.value) ? p.value : null;
+        const id = def ? def.left : p.value;
+
+        if (!t.isIdentifier(id)) {
+          continue;
+        }
+
+        const key =
+          t.isNumericLiteral(p.key) || t.isStringLiteral(p.key) || t.isBigIntLiteral(p.key);
+
+        if (!t.isExpression(p.key)) {
+          throw new Error('Invalid binding key');
+        }
+
+        const read = t.memberExpression(clone(item.init), clone(p.key), key);
+        let init = evaluateModuleInitializer(ctx, read);
+
+        if (def) {
+          const value = t.memberExpression(
+            t.objectExpression([t.objectProperty(t.stringLiteral(id.name), def.right, true)]),
+            t.stringLiteral(id.name),
+            true,
+          );
+
+          const missing = t.binaryExpression('===', clone(init), undef());
+          init = evaluateModuleInitializer(ctx, t.conditionalExpression(missing, value, init));
+        }
+
+        output.push(t.variableDeclaration(kind, [declare(clone(id), init)]));
+      }
 
       return;
     }

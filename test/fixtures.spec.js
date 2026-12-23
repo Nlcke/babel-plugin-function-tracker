@@ -63,13 +63,17 @@ function execute(code, options) {
   /** @type {Events} */
   const events = [];
 
-  const track = (name = 'task') => {
+  /**
+   * @param {string} [name]
+   * @param {(value: unknown) => unknown} [map]
+   */
+  const track = (name = 'task', map) => {
     events.push(name);
 
     return (/** @type {unknown} */ value, /** @type {boolean | null} */ isError) => {
       events.push([name, value, isError]);
 
-      return value;
+      return map && isError !== null ? map(value) : value;
     };
   };
 

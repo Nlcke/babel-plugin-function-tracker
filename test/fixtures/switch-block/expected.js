@@ -13,7 +13,8 @@ export function run(mode) {
         _v = _e;
         throw _e;
       } finally {
-        _end(_v, _err);
+        _v = _end(_v, _err);
+        if (_err) throw _v;
       }
     }
     case 1: {

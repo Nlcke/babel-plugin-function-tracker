@@ -110,19 +110,20 @@ function computeDiscount(price) {
 
 ### Supported Import Styles
 
-The plugin recognizes any standard ES import binding matching `functionName` and `moduleName`:
+Use a named or default import with the configured local `functionName` and `moduleName`.
 
 ```ts
 import { track } from './tracker';
 import { createTracker as track } from './tracker';
 import track from './tracker';
 import { default as track } from './tracker';
-import * as track from './tracker';
 ```
 
 > **Note:** Type-only imports (`import type { track } ...`), shadowed local variables/parameters
 > named `track`, and non-statement calls (such as `const x = track()` or `if (track())`) are
 > intentionally ignored.
+> A namespace import such as `import * as track from './tracker'` creates a module namespace
+> object. Calling it as `track()` throws a `TypeError` in native ES modules.
 
 ---
 
@@ -146,9 +147,11 @@ type EndTracking = <T>(value: T, isError: boolean) => T;
      objects in development, or normalizing thrown errors when `isError` is `true`.
 2. **Never throw inside the cleanup callback.** Throwing inside cleanup can bypass outer trackers or
    replace the original exception.
-3. **One start = one cleanup.** Every reached `track()` call gets exactly one cleanup invocation
-   when its enclosing block exits. Multiple trackers in the same block close in reverse (LIFO)
-   order.
+3. **One start = one cleanup.** Each successful start in an instrumented block gets one final
+   cleanup. Multiple trackers in the same block close in reverse (LIFO) order. On return or
+   throw, each cleanup passes its result to the next one with the same boolean flag. For
+   `track('a'); track('b'); return 3;`, if B doubles the value and A adds one, the caller gets
+   `7`. A cleanup cannot turn a `break` or `continue` into a return.
 
 | How the tracked block exits                        | Cleanup invocation      |
 | -------------------------------------------------- | ----------------------- |
@@ -232,13 +235,25 @@ export function changeTheme(value) {
 ```
 
 The plugin keeps imports and exports at module scope and guards initializer evaluation in
-source order. Named exports remain live. A successful module calls `end(undefined, false)`.
-An uncaught error or rejection calls `end(error, true)` and propagates to the importer.
-Set `asyncContext: true` to also receive suspension notifications.
+source order. Named exports remain live. For flat `let` and `const` object patterns with static
+keys, each binding initializes before the next property is read. With arrays, nested patterns,
+computed keys or rest properties, a getter or default may see a binding initialized too early
+or too late. Use separate declarations when initialization order matters for those patterns.
 
-Direct module markers with no subsequent top-level suspension are left alone. Use an ESM
-runtime or bundler that supports top-level await. For resource disposal inside the tracked
-interval, put the marker and `await using` declaration together in a block.
+A successful module calls `end(undefined, false)`. On an uncaught error or rejection, active
+trackers receive `end(error, true)` in reverse order. The importer receives the error returned
+by the last cleanup. Return the error unchanged to preserve its identity.
+
+If no top-level suspension follows the first direct marker, direct module markers are left
+alone. Otherwise all direct markers from that point are tracked, including those after the
+last suspension. A nested block with `await using` counts as a suspension. With
+`asyncContext: true`, explicit awaits and async loops receive suspension notifications.
+Implicit resource disposal does not generate a separate `null` notification.
+
+Use an ESM runtime or bundler that supports top-level await. For registration and disposal
+errors to reach cleanup, put the marker and the `using` or `await using` declaration together
+in a block. Direct module resource declarations register outside the guard and dispose after
+module cleanup. A direct `await using` declaration alone does not activate module tracking.
 
 ### Key Async Behaviors
 
@@ -248,8 +263,13 @@ interval, put the marker and `await using` declaration together in a block.
 - **Preserves `return p` vs. `return await p` inside `try/catch`:** If you write
   `try { return fetchUser(id); } catch { ... }`, a rejection still escapes the local `catch` (just
   like standard JavaScript) and is reported as an error to the tracker.
-- **User `finally` runs first:** Any user-written `finally` block completes before the tracker
-  observes a returned promise.
+- **Return timing.** A function-level tracker waits for user `finally` blocks inside its scope
+  before settling an unawaited return. Observing a bare async return can add an await turn.
+  A stateful `then` getter, a proxy, or a native promise with an overridden `then` can change
+  the outcome.
+- **Nested async blocks.** A marker inside a nested block can start settling a return before
+  an enclosing `finally`, iterator close, or disposal runs. An override can leave a rejected
+  helper promise unhandled. Put the marker outside those constructs to track the final outcome.
 - **Supports Babel async lowering:** Works both with native `async`/`await` and when compiled down
   to generators via `@babel/preset-env`.
 - **Concurrent invocations:** Each invocation gets its own isolated cleanup closure. If your tracker
@@ -276,10 +296,11 @@ When building a reactive state manager for React, configure the plugin to inject
 
 ## Control Flow & Limitations
 
-- **Loops & `finally` blocks:** If a `return` occurs inside a `for...of`, `for await...of`, `using`
-  block, or `try / finally`, the plugin ensures iterators close and `finally` blocks execute before
-  reporting the final outcome. If a `finally` block overrides a `return` (or throws), cleanup
-  receives the new overriding outcome.
+- **Loops, resources and `finally` blocks.** A tracker enclosing a `for...of`, `for await...of`,
+  resource block, or `try / finally` observes the outcome after iterator close, disposal, or
+  the finalizer. A marker inside the loop body tracks only that iteration's block.
+- **Direct eval.** Direct `eval` can see generated local names such as `_end` and `_v`.
+  Code that relies on those names being unbound can behave differently after instrumentation.
 - **Nested functions:** `return` statements inside nested functions, arrow functions, or callbacks
   do not prematurely close an outer function's tracker.
 - **Unsupported syntax:**

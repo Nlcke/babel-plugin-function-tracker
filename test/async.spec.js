@@ -286,6 +286,25 @@ describe.each([{ node: 'current' }, { ie: '11' }])('asyncContext with %p', (targ
     expect(events).toStrictEqual(['a', ['a', p, null], ['a', 42, false]]);
   });
 
+  it('lets the outer tracker settle a return before an inner marker', async () => {
+    const { run, events } = instrument(
+      "track('outer'); { if (input) return input; track('inner'); }",
+    );
+
+    const resolved = Promise.resolve(3);
+    await expect(run(resolved)).resolves.toBe(3);
+    const rejected = Promise.reject(4);
+    await expect(run(rejected)).rejects.toBe(4);
+    expect(events).toStrictEqual([
+      'outer',
+      ['outer', resolved, null],
+      ['outer', 3, false],
+      'outer',
+      ['outer', rejected, null],
+      ['outer', 4, true],
+    ]);
+  });
+
   it('keeps generated settlement awaits inside their own function', async () => {
     const { run, events } = instrument(`
       track('outer');

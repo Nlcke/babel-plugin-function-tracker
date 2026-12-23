@@ -6,7 +6,7 @@ try {
   _end = track('m');
   _init = await _end(load(), null);
 } catch (_error) {
-  if (_end) _end(_error, true);
+  if (_end) _error = _end(_error, true);
   throw _error;
 }
 let value = _init;

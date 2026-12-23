@@ -15,7 +15,8 @@ export function run() {
         _v = _e;
         throw _e;
       } finally {
-        if (_end) _end(_v, _err);
+        if (_end) _v = _end(_v, _err);
+        if (_err) throw _v;
       }
     }
   }

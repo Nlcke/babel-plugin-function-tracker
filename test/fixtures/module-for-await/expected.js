@@ -1,7 +1,8 @@
 // @ts-ignore
 import { useTracking } from 'tracker';
 {
-  let _v, _err = false;
+  let _v,
+    _err = false;
   const _end = useTracking();
   try {
     for await (const item of items) {
@@ -12,6 +13,7 @@ import { useTracking } from 'tracker';
     _v = _e;
     throw _e;
   } finally {
-    _end(_v, _err);
+    _v = _end(_v, _err);
+    if (_err) throw _v;
   }
 }

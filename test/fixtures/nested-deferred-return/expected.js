@@ -7,15 +7,16 @@ export function run(name) {
     _exit: {
       if (name) {
         let _v,
+          _returning,
           _err = false,
           _end;
         try {
           _end = useTracking(name);
           try {
-            _v2 = _v = 1;
+            _v2 = ((_returning = true), (_v = 1));
             break _exit;
           } finally {
-            _v2 = _v = 2;
+            _v2 = ((_returning = true), (_v = 2));
             break _exit;
           }
         } catch (_e) {
@@ -23,7 +24,12 @@ export function run(name) {
           _v = _e;
           throw _e;
         } finally {
-          if (_end) _end(_v, _err);
+          if (_end) _v = _end(_v, _err);
+          if (_err) throw _v;
+          if (_returning && _end) {
+            _v2 = _v;
+            break _exit;
+          }
         }
       }
       _v2 = 0;

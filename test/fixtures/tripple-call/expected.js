@@ -2,6 +2,7 @@
 import { useTracking } from 'tracker';
 const f = () => {
   let _v,
+    _returning,
     _err = false,
     _end3,
     _end2;
@@ -15,14 +16,16 @@ const f = () => {
     console.log('there');
     _end3 = useTracking();
     if (Math.random() < 0.5) {
-      return (_v = true);
+      return ((_returning = true), (_v = true));
     }
   } catch (_e) {
     _err = true;
     _v = _e;
     throw _e;
   } finally {
-    if (_end3) _end3(_v, _err);
-    if (_end2) _end2(_v, _err);
+    if (_end3) _v = _end3(_v, _err);
+    if (_end2) _v = _end2(_v, _err);
+    if (_err) throw _v;
+    if (_returning && _end2) return _v;
   }
 };

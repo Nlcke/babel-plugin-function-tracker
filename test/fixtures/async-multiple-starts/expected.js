@@ -16,7 +16,9 @@ export async function run(input) {
     _v = _e;
     throw _e;
   } finally {
-    if (_end2) _end2(_v, _err);
-    _end(_v, _err);
+    if (_end2) _v = _end2(_v, _err);
+    _v = _end(_v, _err);
+    if (_err) throw _v;
+    return _v;
   }
 }
